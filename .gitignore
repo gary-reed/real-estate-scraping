@@ -1,10 +1,7 @@
 # ---- Site scrapers --------------------------------------------------------
 # An AI agent generates a property scraper with the AI prompt docs/ai-scraper-recon-prompt.md.
-# The public tree tracks the README in this folder. An AI-generated module stays on your
-# machine until you publish it.
+# Modules under scrapers/ are tracked. Runtime data, logs, and build output stay ignored below.
 # The engine is https://github.com/andre-mei/multi-scraper-framework
-/scrapers/*
-!/scrapers/README.md
 
 # ---- Files you save after a run -------------------------------------------
 # Notes, manual sink exports, spreadsheets, and similar. The README stays.

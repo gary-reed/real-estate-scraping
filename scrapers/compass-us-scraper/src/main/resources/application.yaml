@@ -1,0 +1,120 @@
+# ============================================================================
+# compass.com (United States) scraper configuration. See RECON.md for the evidence behind each choice.
+# ============================================================================
+
+spring:
+  application:
+    name: compass-us-scraper
+  main:
+    allow-bean-definition-overriding: true
+
+# ==================== Scraper Configuration ====================
+scraper:
+  flavor: cms-listings
+  dialect: real-estate
+  # DELEGATED: every compass.com request needs the AWS WAF token cookie (aws-waf-token). Without it the
+  # site answers 202 + "x-amzn-waf-action: challenge" with an empty body (tested in the recon with a
+  # cookie-less request from a real browser); the token is minted by the WAF's JavaScript challenge, which
+  # the HTTP client cannot run. With a browser, everything the scraper needs is in the first document of
+  # each page (search cards + count in global.uc, the whole listing in window.__INITIAL_DATA__): no scroll,
+  # click or AJAX capture.
+  mode: DELEGATED
+  name: compass-us
+  log-dir: logs
+  ui-log-dir: logs-ui
+  workers:
+    # Start low for the first live runs. The site's own bot rule (consumer_search_bot_verification_enforcement)
+    # allows 30 search requests a minute per visitor; keep one browser well below it.
+    count: 3
+    requests-per-minute: 1000   # Global throttle. With N workers, ~rpm/N per worker on average.
+    timeout-seconds: 60
+    max-retries: 3              # Retries for failed requests before giving up on a work item
+    retry-delay-ms: 5000
+    request-delay-ms: 6000      # HTTP workers only. Browser pages use scraper.browser.min-page-delay.
+    request-delay-range-ms: 5000
+
+  proxy:
+    enabled: true
+    # Your proxy list (config/proxies.txt). US exits are preferred (target-country: us).
+    definitions-path: proxies.txt
+    rotate-on-block: true
+    # $webshare_api_token in config/proxies.txt, or WEBSHARE_API_TOKEN. Do not put the token in this file.
+    webshare:
+      api-token: ${WEBSHARE_API_TOKEN:}
+      sync-on-startup: true
+      cache-file: data/webshare-cache.json
+
+  # Stored price is USD. Compass already prints USD, so postProcess does not convert it.
+  # The framework still calls this endpoint for every currency except EUR. USD answers {"rate": 1.0}.
+  # A non-USD site is converted by the dialect's Frankfurter client. HOA dues and deposits stay in the site currency.
+  currency: USD
+  currency-rate-endpoint: http://127.0.0.1:${server.port}/api/v1/currencyRate
+
+  database:
+    sqlite:
+      path: ./data/compass-us-temp-local.db
+
+  # After a completed run, push the warehouse to the CSV consumer this process serves
+  # (realestate.csv-sink). The spreadsheet is outputs/us/compass/<file-name>, the same folder every day.
+  sink:
+    auto-push: true
+  sink-consumers:
+    central-db:
+      base-url: http://127.0.0.1:8893
+      token: local-csv
+
+  manager:
+    websocket-url: ws://localhost:8090/api/scraper-ws
+    heartbeat-interval-seconds: 30
+
+  phase:
+    auto-proceed: true           # run every phase through to the CSV sink without waiting for ADVANCE_STAGE
+    min-results-threshold: 5
+    max-delete-percent: 20       # Safety net: abort if one run would mark more than this % of known listings as deleted
+
+  # Anomaly bounds: RealEstateSettings defaults (sized for USD; Compass prices are already USD).
+
+# ==================== Browser Configuration ====================
+scraper.browser:
+  # Keep CompassBrowserBehavior (BROWSER) and CompassSiteBrowserProfile (DELEGATED) in sync.
+  delegation:
+    task-deadline-extra-ms: 120000   # added to navigation-timeout x max-retries for a task's deadline
+    connect-timeout-ms: 5000         # how long to wait for the TCP connection to a delegator
+    max-pages: 0                     # optional cap on this scraper's pages (0 = none)
+    stall-abort-seconds: 600         # no worker able to work for this long -> fail the run
+  debug-port: 9222
+  profile-dir: ./data/browser-profile
+  page-recycle-after: 100  # Full Chrome+profile recycle after N navs (clicks included); +-20% jitter
+  navigation-timeout: 45000
+  page-timeout: 45000
+  max-retries: 3
+  retry-base-delay: 10000
+  # After a page loads, the browser waits between min-page-delay/3 and min-page-delay/2.
+  # 18000 is a 6–9 s pause, the same 6000 ms base as request-delay-ms. max-page-delay is not
+  # applied. No scroll: the listing is already in the first document, and the delegator's
+  # scroll call does not return on Compass.
+  min-page-delay: 18000
+  max-page-delay: 7000
+  min-detail-delay: 4000
+  max-detail-delay: 9000
+  detected-logs-dir: ./detected-logs
+  detected-html-dir: ./detected-html
+  target-country: us
+  max-concurrent-browser-inits: 4
+  worker-spawn-stagger-ms: 3000
+
+# ==================== Server Configuration ====================
+server:
+  port: 8093   # unique per scraper on the same host (idealista-es 8083, rightmove-uk 8084, seloger-fr 8085, propertyguru-sg 8086, fotocasa-es 8088, metrocuadrado-co 8089, toctoc-cl 8091, argenprop-ar 8092; 8090 is the manager)
+
+# The framework's central-db sink posts here. This process writes the CSV; it does not open a database of its own.
+realestate:
+  csv-sink:
+    enabled: true
+    port: 8893
+    token: local-csv
+    # Start the jar from this module. ../../outputs is the repository outputs/ folder.
+    directory: ../../outputs
+    # File name only. The country and site folders stay under directory. The date is not added.
+    file-name: listings.csv
+    state-directory: ./data/csv-sink
